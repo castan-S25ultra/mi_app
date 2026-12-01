@@ -2,12 +2,9 @@ name: iOS-ipa-build
 
 on:
   workflow_dispatch:
-  
-permissions:
-    contents: write
 
 permissions:
-  contents: write
+    contents: write
 
 jobs:
   build-ios:
