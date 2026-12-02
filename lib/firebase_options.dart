@@ -20,11 +20,11 @@ class DefaultFirebaseOptions {
   }
 
   static const FirebaseOptions ios = FirebaseOptions(
-    apiKey: 'PEGA_AQUI_TU_API_KEY',
-    appId: 'PEGA_AQUI_TU_GOOGLE_APP_ID',
+    apiKey: 'AIzaSyD4c5Cd0NOX7l3OYngjAsg1TWOgSKPDTFs',
+    appId: '1:339416806496:ios:1301214ac9ffee8da53f05',
     messagingSenderId: '339416806496',
     projectId: 'sistema-app-3c936',
-    storageBucket: 'PEGA_AQUI_TU_STORAGE_BUCKET',
-    iosBundleId: 'com.example.miApp',
+    storageBucket: 'sistema-app-3c936.firebasestorage.app',
+    iosBundleId: 'com.example.sistemaReportesEscolares',
   );
 }
