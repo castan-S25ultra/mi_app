@@ -1,4 +1,5 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:firebase_auth/firebase_auth.dart';
 import 'package:firebase_core/firebase_core.dart';
 import 'package:flutter/material.dart';
 import 'firebase_options.dart';
@@ -81,9 +82,30 @@ class SistemaReportesApp extends StatelessWidget {
           ),
         ),
       ),
-      home: const PantallaPrincipal(),
+      home: const AuthGate(),
     );
   }
+}
+
+// ---------------------------------------------------------------------------
+// MODELOS
+// ---------------------------------------------------------------------------
+
+class PerfilUsuario {
+  final String uid;
+  final String nombre;
+  final String correo;
+  final String rol;
+
+  const PerfilUsuario({
+    required this.uid,
+    required this.nombre,
+    required this.correo,
+    required this.rol,
+  });
+
+  /// Solo Administrador y Prefecto pueden cambiar estado o eliminar reportes.
+  bool get puedeGestionar => rol == 'Administrador' || rol == 'Prefecto';
 }
 
 class ReporteEscolar {
@@ -134,8 +156,449 @@ class ReporteEscolar {
   }
 }
 
+// ---------------------------------------------------------------------------
+// AUTENTICACIÓN
+// ---------------------------------------------------------------------------
+
+/// Decide qué mostrar: login si no hay sesión, la app si la hay.
+class AuthGate extends StatelessWidget {
+  const AuthGate({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return StreamBuilder<User?>(
+      stream: FirebaseAuth.instance.authStateChanges(),
+      builder: (context, snapshot) {
+        if (snapshot.connectionState == ConnectionState.waiting) {
+          return const Scaffold(
+            body: Center(child: CircularProgressIndicator()),
+          );
+        }
+        final user = snapshot.data;
+        if (user == null) {
+          return const PantallaAuth();
+        }
+        return _ContenedorSesion(key: ValueKey(user.uid), user: user);
+      },
+    );
+  }
+}
+
+/// Lee el documento usuarios/{uid} para obtener nombre y rol.
+class _ContenedorSesion extends StatefulWidget {
+  final User user;
+
+  const _ContenedorSesion({super.key, required this.user});
+
+  @override
+  State<_ContenedorSesion> createState() => _ContenedorSesionState();
+}
+
+class _ContenedorSesionState extends State<_ContenedorSesion> {
+  late final Stream<DocumentSnapshot<Map<String, dynamic>>> _streamUsuario;
+
+  @override
+  void initState() {
+    super.initState();
+    _streamUsuario = FirebaseFirestore.instance
+        .collection('usuarios')
+        .doc(widget.user.uid)
+        .snapshots();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return StreamBuilder<DocumentSnapshot<Map<String, dynamic>>>(
+      stream: _streamUsuario,
+      builder: (context, snapshot) {
+        final data = snapshot.data?.data();
+        final correo = widget.user.email ?? '';
+        final nombreRespaldo = (widget.user.displayName != null &&
+                widget.user.displayName!.trim().isNotEmpty)
+            ? widget.user.displayName!
+            : (correo.contains('@') ? correo.split('@').first : 'Usuario');
+
+        final perfil = PerfilUsuario(
+          uid: widget.user.uid,
+          nombre: (data?['nombre'] ?? nombreRespaldo).toString(),
+          correo: correo,
+          rol: (data?['rol'] ?? 'Docente').toString(),
+        );
+
+        return PantallaPrincipal(perfil: perfil);
+      },
+    );
+  }
+}
+
+String _mensajeErrorAuth(FirebaseAuthException e) {
+  switch (e.code) {
+    case 'invalid-email':
+      return 'El correo no tiene un formato válido.';
+    case 'user-not-found':
+    case 'wrong-password':
+    case 'invalid-credential':
+      return 'Correo o contraseña incorrectos.';
+    case 'user-disabled':
+      return 'Esta cuenta fue deshabilitada.';
+    case 'email-already-in-use':
+      return 'Ya existe una cuenta con ese correo.';
+    case 'weak-password':
+      return 'La contraseña es muy débil. Usa al menos 6 caracteres.';
+    case 'network-request-failed':
+      return 'Sin conexión a internet. Intenta de nuevo.';
+    case 'too-many-requests':
+      return 'Demasiados intentos. Espera unos minutos e intenta de nuevo.';
+    case 'operation-not-allowed':
+      return 'El acceso con correo y contraseña no está activado en Firebase.';
+    case 'keychain-error':
+      return 'iOS bloqueó el acceso al llavero. Reinstala la app e intenta de nuevo.';
+    default:
+      return 'No se pudo completar la acción (${e.code}).';
+  }
+}
+
+class PantallaAuth extends StatefulWidget {
+  const PantallaAuth({super.key});
+
+  @override
+  State<PantallaAuth> createState() => _PantallaAuthState();
+}
+
+class _PantallaAuthState extends State<PantallaAuth> {
+  final GlobalKey<FormState> _formKey = GlobalKey<FormState>();
+  final TextEditingController _nombreCtrl = TextEditingController();
+  final TextEditingController _correoCtrl = TextEditingController();
+  final TextEditingController _passCtrl = TextEditingController();
+  final TextEditingController _pass2Ctrl = TextEditingController();
+
+  bool _modoRegistro = false;
+  bool _cargando = false;
+  bool _ocultarPass = true;
+
+  @override
+  void dispose() {
+    _nombreCtrl.dispose();
+    _correoCtrl.dispose();
+    _passCtrl.dispose();
+    _pass2Ctrl.dispose();
+    super.dispose();
+  }
+
+  void _mostrarMensaje(String texto, {bool error = true}) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(texto),
+        backgroundColor: error ? AppColors.urgente : AppColors.resuelto,
+      ),
+    );
+  }
+
+  Future<void> _enviar() async {
+    if (!_formKey.currentState!.validate()) return;
+
+    FocusScope.of(context).unfocus();
+    setState(() {
+      _cargando = true;
+    });
+
+    try {
+      final auth = FirebaseAuth.instance;
+      final correo = _correoCtrl.text.trim();
+
+      if (_modoRegistro) {
+        final nombre = _nombreCtrl.text.trim();
+        final cred = await auth.createUserWithEmailAndPassword(
+          email: correo,
+          password: _passCtrl.text,
+        );
+        await cred.user?.updateDisplayName(nombre);
+
+        // Todo usuario nuevo entra como Docente. Para cambiar el rol a
+        // Administrador o Prefecto, edita el campo "rol" en Firestore.
+        try {
+          await FirebaseFirestore.instance
+              .collection('usuarios')
+              .doc(cred.user!.uid)
+              .set({
+            'nombre': nombre,
+            'correo': correo,
+            'rol': 'Docente',
+            'fechaCreacion': FieldValue.serverTimestamp(),
+          });
+        } catch (_) {
+          // Si falla, la app usa el nombre de la cuenta y el rol Docente.
+        }
+      } else {
+        await auth.signInWithEmailAndPassword(
+          email: correo,
+          password: _passCtrl.text,
+        );
+      }
+    } on FirebaseAuthException catch (e) {
+      _mostrarMensaje(_mensajeErrorAuth(e));
+    } catch (e) {
+      _mostrarMensaje('Ocurrió un error: $e');
+    } finally {
+      if (mounted) {
+        setState(() {
+          _cargando = false;
+        });
+      }
+    }
+  }
+
+  Future<void> _recuperarContrasena() async {
+    final correo = _correoCtrl.text.trim();
+    if (correo.isEmpty || !correo.contains('@')) {
+      _mostrarMensaje('Escribe tu correo arriba y vuelve a tocar el enlace.');
+      return;
+    }
+    try {
+      await FirebaseAuth.instance.sendPasswordResetEmail(email: correo);
+      _mostrarMensaje(
+        'Te enviamos un correo para restablecer tu contraseña.',
+        error: false,
+      );
+    } on FirebaseAuthException catch (e) {
+      _mostrarMensaje(_mensajeErrorAuth(e));
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final registro = _modoRegistro;
+
+    return Scaffold(
+      body: SafeArea(
+        child: Center(
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 24),
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 420),
+              child: Form(
+                key: _formKey,
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    ClipRRect(
+                      borderRadius: BorderRadius.circular(18),
+                      child: Image.asset(
+                        'assets/images/logo_sre.png',
+                        width: 76,
+                        height: 76,
+                        fit: BoxFit.cover,
+                        errorBuilder: (context, error, stackTrace) =>
+                            Container(
+                          width: 76,
+                          height: 76,
+                          color: AppColors.primaryLight,
+                          child: const Icon(
+                            Icons.school_rounded,
+                            size: 40,
+                            color: AppColors.primary,
+                          ),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 14),
+                    const Text(
+                      'Sistema de Reportes',
+                      style: TextStyle(
+                        fontSize: 22,
+                        fontWeight: FontWeight.w800,
+                        color: AppColors.textPrimary,
+                      ),
+                    ),
+                    const SizedBox(height: 4),
+                    const Text(
+                      'Control e Incidencias Escolares',
+                      style: TextStyle(
+                        fontSize: 13,
+                        color: AppColors.textSecondary,
+                      ),
+                    ),
+                    const SizedBox(height: 22),
+                    Container(
+                      padding: const EdgeInsets.all(16),
+                      decoration: BoxDecoration(
+                        color: AppColors.surface,
+                        borderRadius: BorderRadius.circular(16),
+                        border: Border.all(color: AppColors.border),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            registro ? 'Crear cuenta' : 'Iniciar sesión',
+                            style: const TextStyle(
+                              fontSize: 17,
+                              fontWeight: FontWeight.w700,
+                              color: AppColors.textPrimary,
+                            ),
+                          ),
+                          const SizedBox(height: 14),
+                          if (registro) ...[
+                            TextFormField(
+                              controller: _nombreCtrl,
+                              textCapitalization: TextCapitalization.words,
+                              decoration: const InputDecoration(
+                                labelText: 'Nombre completo',
+                                prefixIcon: Icon(Icons.person_outline_rounded),
+                              ),
+                              validator: (valor) {
+                                if (valor == null || valor.trim().length < 3) {
+                                  return 'Escribe tu nombre completo';
+                                }
+                                return null;
+                              },
+                            ),
+                            const SizedBox(height: 12),
+                          ],
+                          TextFormField(
+                            controller: _correoCtrl,
+                            keyboardType: TextInputType.emailAddress,
+                            autocorrect: false,
+                            decoration: const InputDecoration(
+                              labelText: 'Correo electrónico',
+                              prefixIcon: Icon(Icons.mail_outline_rounded),
+                            ),
+                            validator: (valor) {
+                              final v = valor?.trim() ?? '';
+                              if (v.isEmpty || !v.contains('@') || !v.contains('.')) {
+                                return 'Escribe un correo válido';
+                              }
+                              return null;
+                            },
+                          ),
+                          const SizedBox(height: 12),
+                          TextFormField(
+                            controller: _passCtrl,
+                            obscureText: _ocultarPass,
+                            decoration: InputDecoration(
+                              labelText: 'Contraseña',
+                              prefixIcon: const Icon(Icons.lock_outline_rounded),
+                              suffixIcon: IconButton(
+                                icon: Icon(
+                                  _ocultarPass
+                                      ? Icons.visibility_outlined
+                                      : Icons.visibility_off_outlined,
+                                  size: 20,
+                                ),
+                                onPressed: () {
+                                  setState(() {
+                                    _ocultarPass = !_ocultarPass;
+                                  });
+                                },
+                              ),
+                            ),
+                            validator: (valor) {
+                              if (valor == null || valor.length < 6) {
+                                return 'Mínimo 6 caracteres';
+                              }
+                              return null;
+                            },
+                          ),
+                          if (registro) ...[
+                            const SizedBox(height: 12),
+                            TextFormField(
+                              controller: _pass2Ctrl,
+                              obscureText: _ocultarPass,
+                              decoration: const InputDecoration(
+                                labelText: 'Confirmar contraseña',
+                                prefixIcon: Icon(Icons.lock_outline_rounded),
+                              ),
+                              validator: (valor) {
+                                if (valor != _passCtrl.text) {
+                                  return 'Las contraseñas no coinciden';
+                                }
+                                return null;
+                              },
+                            ),
+                          ],
+                          if (!registro)
+                            Align(
+                              alignment: Alignment.centerRight,
+                              child: TextButton(
+                                onPressed: _cargando ? null : _recuperarContrasena,
+                                child: const Text(
+                                  '¿Olvidaste tu contraseña?',
+                                  style: TextStyle(fontSize: 12),
+                                ),
+                              ),
+                            )
+                          else
+                            const SizedBox(height: 8),
+                          const SizedBox(height: 4),
+                          SizedBox(
+                            width: double.infinity,
+                            height: 48,
+                            child: FilledButton(
+                              onPressed: _cargando ? null : _enviar,
+                              style: FilledButton.styleFrom(
+                                backgroundColor: AppColors.primary,
+                                shape: RoundedRectangleBorder(
+                                  borderRadius: BorderRadius.circular(12),
+                                ),
+                              ),
+                              child: _cargando
+                                  ? const SizedBox(
+                                      width: 20,
+                                      height: 20,
+                                      child: CircularProgressIndicator(
+                                        strokeWidth: 2,
+                                        color: Colors.white,
+                                      ),
+                                    )
+                                  : Text(
+                                      registro ? 'Crear cuenta' : 'Entrar',
+                                      style: const TextStyle(
+                                        fontSize: 15,
+                                        fontWeight: FontWeight.w700,
+                                      ),
+                                    ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: 14),
+                    TextButton(
+                      onPressed: _cargando
+                          ? null
+                          : () {
+                              setState(() {
+                                _modoRegistro = !_modoRegistro;
+                                _formKey.currentState?.reset();
+                              });
+                            },
+                      child: Text(
+                        registro
+                            ? '¿Ya tienes cuenta? Inicia sesión'
+                            : '¿No tienes cuenta? Regístrate',
+                        style: const TextStyle(fontWeight: FontWeight.w600),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+// ---------------------------------------------------------------------------
+// PANTALLA PRINCIPAL + BARRA FLOTANTE
+// ---------------------------------------------------------------------------
+
 class PantallaPrincipal extends StatefulWidget {
-  const PantallaPrincipal({super.key});
+  final PerfilUsuario perfil;
+
+  const PantallaPrincipal({super.key, required this.perfil});
 
   @override
   State<PantallaPrincipal> createState() => _PantallaPrincipalState();
@@ -152,16 +615,20 @@ class _PantallaPrincipalState extends State<PantallaPrincipal> {
 
   @override
   Widget build(BuildContext context) {
+    final perfil = widget.perfil;
+
     final paginas = <Widget>[
       TabInicio(
+        perfil: perfil,
         onNuevoReporte: () => _cambiarPestana(2),
         onVerTodos: () => _cambiarPestana(1),
       ),
-      const TabReportes(),
+      TabReportes(perfil: perfil),
       TabNuevoReporte(
+        perfil: perfil,
         onReporteGuardado: () => _cambiarPestana(1),
       ),
-      const TabPerfil(),
+      TabPerfil(perfil: perfil),
     ];
 
     return Scaffold(
@@ -169,7 +636,7 @@ class _PantallaPrincipalState extends State<PantallaPrincipal> {
         index: _indiceActual,
         children: paginas,
       ),
-      bottomNavigationBar: _BarraNavegacionCompacta(
+      bottomNavigationBar: _BarraNavegacionFlotante(
         indiceActual: _indiceActual,
         onSeleccionar: _cambiarPestana,
       ),
@@ -177,28 +644,42 @@ class _PantallaPrincipalState extends State<PantallaPrincipal> {
   }
 }
 
-class _BarraNavegacionCompacta extends StatelessWidget {
+/// Barra tipo píldora flotante, más pegada al borde inferior (estilo WhatsApp).
+class _BarraNavegacionFlotante extends StatelessWidget {
   final int indiceActual;
   final ValueChanged<int> onSeleccionar;
 
-  const _BarraNavegacionCompacta({
+  const _BarraNavegacionFlotante({
     required this.indiceActual,
     required this.onSeleccionar,
   });
 
   @override
   Widget build(BuildContext context) {
-    return Container(
-      decoration: const BoxDecoration(
-        color: AppColors.surface,
-        border: Border(
-          top: BorderSide(color: AppColors.border, width: 1),
-        ),
-      ),
-      child: SafeArea(
-        top: false,
-        child: SizedBox(
-          height: 58,
+    // En iPhone con barra de gestos reservamos solo una fracción del área
+    // segura para que la barra quede más abajo. Ajusta 0.3 si la quieres
+    // más arriba (valor mayor) o más abajo (valor menor).
+    final inset = MediaQuery.of(context).padding.bottom;
+    final margenInferior = inset > 0 ? inset * 0.3 : 12.0;
+
+    return ColoredBox(
+      color: AppColors.background,
+      child: Padding(
+        padding: EdgeInsets.fromLTRB(16, 6, 16, margenInferior + 2),
+        child: Container(
+          height: 64,
+          decoration: BoxDecoration(
+            color: AppColors.surface,
+            borderRadius: BorderRadius.circular(32),
+            border: Border.all(color: AppColors.border),
+            boxShadow: const [
+              BoxShadow(
+                color: Color(0x1A0F172A),
+                blurRadius: 18,
+                offset: Offset(0, 6),
+              ),
+            ],
+          ),
           child: Row(
             children: [
               _ItemNavCompacto(
@@ -259,6 +740,7 @@ class _ItemNavCompacto extends StatelessWidget {
     return Expanded(
       child: InkWell(
         onTap: onTap,
+        borderRadius: BorderRadius.circular(32),
         child: Column(
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
@@ -292,12 +774,18 @@ class _ItemNavCompacto extends StatelessWidget {
   }
 }
 
+// ---------------------------------------------------------------------------
+// TAB INICIO
+// ---------------------------------------------------------------------------
+
 class TabInicio extends StatelessWidget {
+  final PerfilUsuario perfil;
   final VoidCallback onNuevoReporte;
   final VoidCallback onVerTodos;
 
   const TabInicio({
     super.key,
+    required this.perfil,
     required this.onNuevoReporte,
     required this.onVerTodos,
   });
@@ -424,9 +912,11 @@ class TabInicio extends StatelessWidget {
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          const Text(
-                            'Panel Institucional SRE',
-                            style: TextStyle(
+                          Text(
+                            'Hola, ${perfil.nombre}',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
                               color: Colors.white,
                               fontSize: 17,
                               fontWeight: FontWeight.w700,
@@ -567,7 +1057,11 @@ class TabInicio extends StatelessWidget {
                     padding: const EdgeInsets.only(bottom: 10),
                     child: _TarjetaReporte(
                       reporte: reporte,
-                      onTap: () => _mostrarDetalleReporte(context, reporte),
+                      onTap: () => _mostrarDetalleReporte(
+                        context,
+                        reporte,
+                        puedeGestionar: perfil.puedeGestionar,
+                      ),
                     ),
                   ),
                 ),
@@ -579,8 +1073,14 @@ class TabInicio extends StatelessWidget {
   }
 }
 
+// ---------------------------------------------------------------------------
+// TAB REPORTES
+// ---------------------------------------------------------------------------
+
 class TabReportes extends StatefulWidget {
-  const TabReportes({super.key});
+  final PerfilUsuario perfil;
+
+  const TabReportes({super.key, required this.perfil});
 
   @override
   State<TabReportes> createState() => _TabReportesState();
@@ -720,7 +1220,11 @@ class _TabReportesState extends State<TabReportes> {
                     final reporte = filtrados[index];
                     return _TarjetaReporte(
                       reporte: reporte,
-                      onTap: () => _mostrarDetalleReporte(context, reporte),
+                      onTap: () => _mostrarDetalleReporte(
+                        context,
+                        reporte,
+                        puedeGestionar: widget.perfil.puedeGestionar,
+                      ),
                     );
                   },
                 );
@@ -733,11 +1237,17 @@ class _TabReportesState extends State<TabReportes> {
   }
 }
 
+// ---------------------------------------------------------------------------
+// TAB NUEVO REPORTE
+// ---------------------------------------------------------------------------
+
 class TabNuevoReporte extends StatefulWidget {
+  final PerfilUsuario perfil;
   final VoidCallback onReporteGuardado;
 
   const TabNuevoReporte({
     super.key,
+    required this.perfil,
     required this.onReporteGuardado,
   });
 
@@ -750,7 +1260,7 @@ class _TabNuevoReporteState extends State<TabNuevoReporte> {
   final TextEditingController _tituloCtrl = TextEditingController();
   final TextEditingController _ubicacionCtrl = TextEditingController();
   final TextEditingController _descripcionCtrl = TextEditingController();
-  final TextEditingController _reportadoPorCtrl = TextEditingController();
+  late final TextEditingController _reportadoPorCtrl;
 
   String _categoria = 'Infraestructura';
   String _prioridad = 'Media';
@@ -771,6 +1281,24 @@ class _TabNuevoReporteState extends State<TabNuevoReporte> {
     'Alta',
     'Urgente',
   ];
+
+  @override
+  void initState() {
+    super.initState();
+    _reportadoPorCtrl = TextEditingController(text: widget.perfil.nombre);
+  }
+
+  @override
+  void didUpdateWidget(covariant TabNuevoReporte oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    // Si el nombre llega después (desde Firestore) y el campo sigue vacío
+    // o con el nombre anterior, lo actualizamos.
+    if (oldWidget.perfil.nombre != widget.perfil.nombre &&
+        (_reportadoPorCtrl.text.isEmpty ||
+            _reportadoPorCtrl.text == oldWidget.perfil.nombre)) {
+      _reportadoPorCtrl.text = widget.perfil.nombre;
+    }
+  }
 
   @override
   void dispose() {
@@ -797,6 +1325,7 @@ class _TabNuevoReporteState extends State<TabNuevoReporte> {
         'prioridad': _prioridad,
         'descripcion': _descripcionCtrl.text.trim(),
         'reportadoPor': _reportadoPorCtrl.text.trim(),
+        'creadoPorUid': widget.perfil.uid,
         'estado': 'Pendiente',
         'fechaCreacion': FieldValue.serverTimestamp(),
       });
@@ -1065,8 +1594,43 @@ class _TabNuevoReporteState extends State<TabNuevoReporte> {
   }
 }
 
+// ---------------------------------------------------------------------------
+// TAB PERFIL
+// ---------------------------------------------------------------------------
+
 class TabPerfil extends StatelessWidget {
-  const TabPerfil({super.key});
+  final PerfilUsuario perfil;
+
+  const TabPerfil({super.key, required this.perfil});
+
+  Future<void> _confirmarCerrarSesion(BuildContext context) async {
+    final confirmar = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) {
+        return AlertDialog(
+          title: const Text('Cerrar sesión'),
+          content: const Text('¿Seguro que quieres cerrar tu sesión?'),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialogContext, false),
+              child: const Text('Cancelar'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(dialogContext, true),
+              style: FilledButton.styleFrom(
+                backgroundColor: AppColors.urgente,
+              ),
+              child: const Text('Cerrar sesión'),
+            ),
+          ],
+        );
+      },
+    );
+
+    if (confirmar == true) {
+      await FirebaseAuth.instance.signOut();
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -1173,26 +1737,57 @@ class TabPerfil extends StatelessWidget {
                   borderRadius: BorderRadius.circular(16),
                   border: Border.all(color: AppColors.border),
                 ),
-                child: const Column(
+                child: Column(
                   children: [
                     _FilaInfo(
+                      icono: Icons.person_outline_rounded,
+                      titulo: 'Usuario',
+                      valor: perfil.nombre,
+                    ),
+                    const Divider(height: 20, color: AppColors.border),
+                    _FilaInfo(
+                      icono: Icons.mail_outline_rounded,
+                      titulo: 'Correo',
+                      valor: perfil.correo,
+                    ),
+                    const Divider(height: 20, color: AppColors.border),
+                    _FilaInfo(
+                      icono: Icons.badge_outlined,
+                      titulo: 'Rol operativo',
+                      valor: perfil.rol,
+                    ),
+                    const Divider(height: 20, color: AppColors.border),
+                    const _FilaInfo(
                       icono: Icons.apartment_rounded,
                       titulo: 'Plantel',
                       valor: 'Institución Educativa SRE',
                     ),
-                    Divider(height: 20, color: AppColors.border),
-                    _FilaInfo(
-                      icono: Icons.badge_outlined,
-                      titulo: 'Rol operativo',
-                      valor: 'Administrador / Prefectura',
-                    ),
-                    Divider(height: 20, color: AppColors.border),
-                    _FilaInfo(
+                    const Divider(height: 20, color: AppColors.border),
+                    const _FilaInfo(
                       icono: Icons.cloud_done_outlined,
                       titulo: 'Base de datos',
                       valor: 'Cloud Firestore conectado',
                     ),
                   ],
+                ),
+              ),
+              const SizedBox(height: 16),
+              SizedBox(
+                height: 48,
+                child: OutlinedButton.icon(
+                  onPressed: () => _confirmarCerrarSesion(context),
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: AppColors.urgente,
+                    side: const BorderSide(color: AppColors.urgente),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                  ),
+                  icon: const Icon(Icons.logout_rounded, size: 18),
+                  label: const Text(
+                    'Cerrar sesión',
+                    style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700),
+                  ),
                 ),
               ),
             ],
@@ -1202,6 +1797,10 @@ class TabPerfil extends StatelessWidget {
     );
   }
 }
+
+// ---------------------------------------------------------------------------
+// WIDGETS AUXILIARES
+// ---------------------------------------------------------------------------
 
 class _TarjetaResumen extends StatelessWidget {
   final String titulo;
@@ -1465,6 +2064,8 @@ class _FilaInfo extends StatelessWidget {
               ),
               Text(
                 valor,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
                 style: const TextStyle(
                   fontSize: 14,
                   fontWeight: FontWeight.w600,
@@ -1604,7 +2205,11 @@ String _formatearFecha(DateTime fecha) {
   return '$dia/$mes/${fecha.year} $hora:$minuto';
 }
 
-void _mostrarDetalleReporte(BuildContext context, ReporteEscolar reporte) {
+void _mostrarDetalleReporte(
+  BuildContext context,
+  ReporteEscolar reporte, {
+  required bool puedeGestionar,
+}) {
   showModalBottomSheet<void>(
     context: context,
     isScrollControlled: true,
@@ -1670,57 +2275,67 @@ void _mostrarDetalleReporte(BuildContext context, ReporteEscolar reporte) {
                   color: AppColors.textSecondary,
                 ),
               ),
-              const SizedBox(height: 16),
-              const Text(
-                'Actualizar estado:',
-                style: TextStyle(
+              Text(
+                'Estado: ${reporte.estado}',
+                style: const TextStyle(
                   fontSize: 13,
-                  fontWeight: FontWeight.w700,
-                  color: AppColors.textPrimary,
+                  color: AppColors.textSecondary,
                 ),
               ),
-              const SizedBox(height: 8),
-              Wrap(
-                spacing: 8,
-                runSpacing: 8,
-                children: ['Pendiente', 'En revisión', 'Resuelto'].map((estado) {
-                  final esActual = reporte.estado == estado;
-                  return ChoiceChip(
-                    label: Text(estado),
-                    selected: esActual,
-                    onSelected: (_) async {
+              if (puedeGestionar) ...[
+                const SizedBox(height: 16),
+                const Text(
+                  'Actualizar estado:',
+                  style: TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w700,
+                    color: AppColors.textPrimary,
+                  ),
+                ),
+                const SizedBox(height: 8),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children:
+                      ['Pendiente', 'En revisión', 'Resuelto'].map((estado) {
+                    final esActual = reporte.estado == estado;
+                    return ChoiceChip(
+                      label: Text(estado),
+                      selected: esActual,
+                      onSelected: (_) async {
+                        await FirebaseFirestore.instance
+                            .collection('reportes')
+                            .doc(reporte.id)
+                            .update({'estado': estado});
+                        if (sheetContext.mounted) {
+                          Navigator.pop(sheetContext);
+                        }
+                      },
+                    );
+                  }).toList(),
+                ),
+                const SizedBox(height: 14),
+                SizedBox(
+                  width: double.infinity,
+                  child: OutlinedButton.icon(
+                    onPressed: () async {
                       await FirebaseFirestore.instance
                           .collection('reportes')
                           .doc(reporte.id)
-                          .update({'estado': estado});
+                          .delete();
                       if (sheetContext.mounted) {
                         Navigator.pop(sheetContext);
                       }
                     },
-                  );
-                }).toList(),
-              ),
-              const SizedBox(height: 14),
-              SizedBox(
-                width: double.infinity,
-                child: OutlinedButton.icon(
-                  onPressed: () async {
-                    await FirebaseFirestore.instance
-                        .collection('reportes')
-                        .doc(reporte.id)
-                        .delete();
-                    if (sheetContext.mounted) {
-                      Navigator.pop(sheetContext);
-                    }
-                  },
-                  style: OutlinedButton.styleFrom(
-                    foregroundColor: AppColors.urgente,
-                    side: const BorderSide(color: AppColors.urgente),
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: AppColors.urgente,
+                      side: const BorderSide(color: AppColors.urgente),
+                    ),
+                    icon: const Icon(Icons.delete_outline_rounded, size: 18),
+                    label: const Text('Eliminar reporte'),
                   ),
-                  icon: const Icon(Icons.delete_outline_rounded, size: 18),
-                  label: const Text('Eliminar reporte'),
                 ),
-              ),
+              ],
             ],
           ),
         ),
