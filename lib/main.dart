@@ -1,7 +1,16 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:math' as math;
+import 'dart:typed_data';
+
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:firebase_core/firebase_core.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:record/record.dart';
+
 import 'firebase_options.dart';
 
 Future<void> main() async {
@@ -133,9 +142,8 @@ class ReporteEscolar {
 
   factory ReporteEscolar.fromFirestore(DocumentSnapshot doc) {
     final rawData = doc.data();
-    final data = rawData is Map<String, dynamic>
-        ? rawData
-        : <String, dynamic>{};
+    final data =
+        rawData is Map<String, dynamic> ? rawData : <String, dynamic>{};
     final timestamp = data['fechaCreacion'];
     DateTime fecha = DateTime.now();
     if (timestamp is Timestamp) {
@@ -156,11 +164,44 @@ class ReporteEscolar {
   }
 }
 
+class ElementoJson {
+  final String id;
+  final String valorOriginal;
+  final String valorModificado;
+  final String palabraAgregada;
+  final String fecha;
+
+  const ElementoJson({
+    required this.id,
+    required this.valorOriginal,
+    required this.valorModificado,
+    required this.palabraAgregada,
+    required this.fecha,
+  });
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+        'id': id,
+        'valorOriginal': valorOriginal,
+        'valorModificado': valorModificado,
+        'palabraAgregada': palabraAgregada,
+        'fecha': fecha,
+      };
+
+  factory ElementoJson.fromJson(Map<String, dynamic> json) {
+    return ElementoJson(
+      id: (json['id'] ?? '').toString(),
+      valorOriginal: (json['valorOriginal'] ?? '').toString(),
+      valorModificado: (json['valorModificado'] ?? '').toString(),
+      palabraAgregada: (json['palabraAgregada'] ?? 'lol').toString(),
+      fecha: (json['fecha'] ?? '').toString(),
+    );
+  }
+}
+
 // ---------------------------------------------------------------------------
 // AUTENTICACIÓN
 // ---------------------------------------------------------------------------
 
-/// Decide qué mostrar: login si no hay sesión, la app si la hay.
 class AuthGate extends StatelessWidget {
   const AuthGate({super.key});
 
@@ -184,7 +225,6 @@ class AuthGate extends StatelessWidget {
   }
 }
 
-/// Lee el documento usuarios/{uid} para obtener nombre y rol.
 class _ContenedorSesion extends StatefulWidget {
   final User user;
 
@@ -315,8 +355,6 @@ class _PantallaAuthState extends State<PantallaAuth> {
         );
         await cred.user?.updateDisplayName(nombre);
 
-        // Todo usuario nuevo entra como Docente. Para cambiar el rol a
-        // Administrador o Prefecto, edita el campo "rol" en Firestore.
         try {
           await FirebaseFirestore.instance
               .collection('usuarios')
@@ -466,7 +504,9 @@ class _PantallaAuthState extends State<PantallaAuth> {
                             ),
                             validator: (valor) {
                               final v = valor?.trim() ?? '';
-                              if (v.isEmpty || !v.contains('@') || !v.contains('.')) {
+                              if (v.isEmpty ||
+                                  !v.contains('@') ||
+                                  !v.contains('.')) {
                                 return 'Escribe un correo válido';
                               }
                               return null;
@@ -478,7 +518,8 @@ class _PantallaAuthState extends State<PantallaAuth> {
                             obscureText: _ocultarPass,
                             decoration: InputDecoration(
                               labelText: 'Contraseña',
-                              prefixIcon: const Icon(Icons.lock_outline_rounded),
+                              prefixIcon:
+                                  const Icon(Icons.lock_outline_rounded),
                               suffixIcon: IconButton(
                                 icon: Icon(
                                   _ocultarPass
@@ -521,7 +562,8 @@ class _PantallaAuthState extends State<PantallaAuth> {
                             Align(
                               alignment: Alignment.centerRight,
                               child: TextButton(
-                                onPressed: _cargando ? null : _recuperarContrasena,
+                                onPressed:
+                                    _cargando ? null : _recuperarContrasena,
                                 child: const Text(
                                   '¿Olvidaste tu contraseña?',
                                   style: TextStyle(fontSize: 12),
@@ -592,7 +634,7 @@ class _PantallaAuthState extends State<PantallaAuth> {
 }
 
 // ---------------------------------------------------------------------------
-// PANTALLA PRINCIPAL + BARRA FLOTANTE
+// PANTALLA PRINCIPAL + PÍLDORA RELOJ PERSISTENTE + BARRA FLOTANTE
 // ---------------------------------------------------------------------------
 
 class PantallaPrincipal extends StatefulWidget {
@@ -604,8 +646,41 @@ class PantallaPrincipal extends StatefulWidget {
   State<PantallaPrincipal> createState() => _PantallaPrincipalState();
 }
 
-class _PantallaPrincipalState extends State<PantallaPrincipal> {
+class _PantallaPrincipalState extends State<PantallaPrincipal>
+    with SingleTickerProviderStateMixin {
+  static const int _indiceGrito = 4;
+
   int _indiceActual = 0;
+  late final AnimationController _relojCtrl;
+  double _ultimoProgreso = 0.0;
+
+  // Solo la píldora escucha este contador, así no se reconstruyen las
+  // demás pestañas cada vez que da una vuelta.
+  final ValueNotifier<int> _vueltas = ValueNotifier<int>(0);
+
+  @override
+  void initState() {
+    super.initState();
+    _relojCtrl = AnimationController(
+      vsync: this,
+      duration: const Duration(seconds: 4),
+    )
+      ..addListener(() {
+        final actual = _relojCtrl.value;
+        if (actual < _ultimoProgreso) {
+          _vueltas.value++;
+        }
+        _ultimoProgreso = actual;
+      })
+      ..repeat();
+  }
+
+  @override
+  void dispose() {
+    _relojCtrl.dispose();
+    _vueltas.dispose();
+    super.dispose();
+  }
 
   void _cambiarPestana(int nuevoIndice) {
     setState(() {
@@ -628,6 +703,8 @@ class _PantallaPrincipalState extends State<PantallaPrincipal> {
         perfil: perfil,
         onReporteGuardado: () => _cambiarPestana(1),
       ),
+      const TabJsonCrud(),
+      TabGrito(activo: _indiceActual == _indiceGrito),
       TabPerfil(perfil: perfil),
     ];
 
@@ -636,15 +713,126 @@ class _PantallaPrincipalState extends State<PantallaPrincipal> {
         index: _indiceActual,
         children: paginas,
       ),
-      bottomNavigationBar: _BarraNavegacionFlotante(
-        indiceActual: _indiceActual,
-        onSeleccionar: _cambiarPestana,
+      bottomNavigationBar: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          ColoredBox(
+            color: AppColors.background,
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(16, 4, 16, 0),
+              child: Align(
+                alignment: Alignment.centerRight,
+                child: _PildoraManecillaReloj(
+                  animacion: _relojCtrl,
+                  vueltas: _vueltas,
+                ),
+              ),
+            ),
+          ),
+          _BarraNavegacionFlotante(
+            indiceActual: _indiceActual,
+            onSeleccionar: _cambiarPestana,
+          ),
+        ],
       ),
     );
   }
 }
 
-/// Barra tipo píldora flotante, más pegada al borde inferior (estilo WhatsApp).
+/// Píldora persistente con manecilla giratoria y contador de vueltas.
+class _PildoraManecillaReloj extends StatelessWidget {
+  final Animation<double> animacion;
+  final ValueListenable<int> vueltas;
+
+  const _PildoraManecillaReloj({
+    required this.animacion,
+    required this.vueltas,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+      decoration: BoxDecoration(
+        color: AppColors.surface,
+        borderRadius: BorderRadius.circular(999),
+        border: Border.all(color: AppColors.border),
+        boxShadow: const [
+          BoxShadow(
+            color: Color(0x140F172A),
+            blurRadius: 10,
+            offset: Offset(0, 3),
+          ),
+        ],
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          SizedBox(
+            width: 24,
+            height: 24,
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                color: AppColors.primaryLight,
+                shape: BoxShape.circle,
+                border: Border.all(color: AppColors.primary, width: 1.5),
+              ),
+              child: Stack(
+                alignment: Alignment.center,
+                children: [
+                  AnimatedBuilder(
+                    animation: animacion,
+                    builder: (context, child) {
+                      return Transform.rotate(
+                        angle: animacion.value * 2 * math.pi,
+                        child: child,
+                      );
+                    },
+                    child: Align(
+                      alignment: Alignment.topCenter,
+                      child: Container(
+                        margin: const EdgeInsets.only(top: 2),
+                        width: 2.2,
+                        height: 9,
+                        decoration: BoxDecoration(
+                          color: AppColors.primary,
+                          borderRadius: BorderRadius.circular(2),
+                        ),
+                      ),
+                    ),
+                  ),
+                  Container(
+                    width: 4.5,
+                    height: 4.5,
+                    decoration: const BoxDecoration(
+                      color: AppColors.urgente,
+                      shape: BoxShape.circle,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(width: 8),
+          ValueListenableBuilder<int>(
+            valueListenable: vueltas,
+            builder: (context, valor, _) {
+              return Text(
+                'Vueltas: $valor',
+                style: const TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w700,
+                  color: AppColors.textPrimary,
+                ),
+              );
+            },
+          ),
+        ],
+      ),
+    );
+  }
+}
+
 class _BarraNavegacionFlotante extends StatelessWidget {
   final int indiceActual;
   final ValueChanged<int> onSeleccionar;
@@ -656,16 +844,13 @@ class _BarraNavegacionFlotante extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    // En iPhone con barra de gestos reservamos solo una fracción del área
-    // segura para que la barra quede más abajo. Ajusta 0.3 si la quieres
-    // más arriba (valor mayor) o más abajo (valor menor).
     final inset = MediaQuery.of(context).padding.bottom;
     final margenInferior = inset > 0 ? inset * 0.3 : 12.0;
 
     return ColoredBox(
       color: AppColors.background,
       child: Padding(
-        padding: EdgeInsets.fromLTRB(16, 6, 16, margenInferior + 2),
+        padding: EdgeInsets.fromLTRB(12, 6, 12, margenInferior + 2),
         child: Container(
           height: 64,
           decoration: BoxDecoration(
@@ -704,11 +889,25 @@ class _BarraNavegacionFlotante extends StatelessWidget {
                 onTap: () => onSeleccionar(2),
               ),
               _ItemNavCompacto(
+                icono: Icons.data_object_outlined,
+                iconoActivo: Icons.data_object_rounded,
+                etiqueta: 'JSON',
+                activo: indiceActual == 3,
+                onTap: () => onSeleccionar(3),
+              ),
+              _ItemNavCompacto(
+                icono: Icons.mic_none_rounded,
+                iconoActivo: Icons.mic_rounded,
+                etiqueta: 'Grito',
+                activo: indiceActual == 4,
+                onTap: () => onSeleccionar(4),
+              ),
+              _ItemNavCompacto(
                 icono: Icons.person_outline_rounded,
                 iconoActivo: Icons.person_rounded,
                 etiqueta: 'Perfil',
-                activo: indiceActual == 3,
-                onTap: () => onSeleccionar(3),
+                activo: indiceActual == 5,
+                onTap: () => onSeleccionar(5),
               ),
             ],
           ),
@@ -745,14 +944,14 @@ class _ItemNavCompacto extends StatelessWidget {
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
             Container(
-              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 3),
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
               decoration: BoxDecoration(
                 color: activo ? AppColors.primaryLight : Colors.transparent,
                 borderRadius: BorderRadius.circular(14),
               ),
               child: Icon(
                 activo ? iconoActivo : icono,
-                size: 21,
+                size: 20,
                 color: color,
               ),
             ),
@@ -762,7 +961,7 @@ class _ItemNavCompacto extends StatelessWidget {
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
               style: TextStyle(
-                fontSize: 11,
+                fontSize: 10,
                 fontWeight: activo ? FontWeight.w700 : FontWeight.w500,
                 color: color,
               ),
@@ -854,7 +1053,8 @@ class TabInicio extends StatelessWidget {
               onPressed: onNuevoReporte,
               style: FilledButton.styleFrom(
                 backgroundColor: AppColors.primary,
-                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
                 minimumSize: const Size(0, 36),
                 shape: RoundedRectangleBorder(
                   borderRadius: BorderRadius.circular(10),
@@ -1047,7 +1247,8 @@ class TabInicio extends StatelessWidget {
               const SizedBox(height: 6),
               if (recientes.isEmpty)
                 _EstadoVacio(
-                  mensaje: 'Aún no hay reportes registrados en la base de datos.',
+                  mensaje:
+                      'Aún no hay reportes registrados en la base de datos.',
                   textoBoton: 'Crear primer reporte',
                   onAccion: onNuevoReporte,
                 )
@@ -1057,11 +1258,8 @@ class TabInicio extends StatelessWidget {
                     padding: const EdgeInsets.only(bottom: 10),
                     child: _TarjetaReporte(
                       reporte: reporte,
-                      onTap: () => _mostrarDetalleReporte(
-                        context,
-                        reporte,
-                        puedeGestionar: perfil.puedeGestionar,
-                      ),
+                      onTap: () =>
+                          _mostrarDetalleReporte(context, reporte, perfil),
                     ),
                   ),
                 ),
@@ -1223,7 +1421,7 @@ class _TabReportesState extends State<TabReportes> {
                       onTap: () => _mostrarDetalleReporte(
                         context,
                         reporte,
-                        puedeGestionar: widget.perfil.puedeGestionar,
+                        widget.perfil,
                       ),
                     );
                   },
@@ -1291,8 +1489,8 @@ class _TabNuevoReporteState extends State<TabNuevoReporte> {
   @override
   void didUpdateWidget(covariant TabNuevoReporte oldWidget) {
     super.didUpdateWidget(oldWidget);
-    // Si el nombre llega después (desde Firestore) y el campo sigue vacío
-    // o con el nombre anterior, lo actualizamos.
+    // Si el nombre llega después desde Firestore y el campo no fue editado,
+    // lo actualizamos.
     if (oldWidget.perfil.nombre != widget.perfil.nombre &&
         (_reportadoPorCtrl.text.isEmpty ||
             _reportadoPorCtrl.text == oldWidget.perfil.nombre)) {
@@ -1325,7 +1523,7 @@ class _TabNuevoReporteState extends State<TabNuevoReporte> {
         'prioridad': _prioridad,
         'descripcion': _descripcionCtrl.text.trim(),
         'reportadoPor': _reportadoPorCtrl.text.trim(),
-        'creadoPorUid': widget.perfil.uid,
+        'uidAutor': widget.perfil.uid,
         'estado': 'Pendiente',
         'fechaCreacion': FieldValue.serverTimestamp(),
       });
@@ -1595,21 +1793,113 @@ class _TabNuevoReporteState extends State<TabNuevoReporte> {
 }
 
 // ---------------------------------------------------------------------------
-// TAB PERFIL
+// TAB CRUD CON JSON
 // ---------------------------------------------------------------------------
 
-class TabPerfil extends StatelessWidget {
-  final PerfilUsuario perfil;
+class TabJsonCrud extends StatefulWidget {
+  const TabJsonCrud({super.key});
 
-  const TabPerfil({super.key, required this.perfil});
+  @override
+  State<TabJsonCrud> createState() => _TabJsonCrudState();
+}
 
-  Future<void> _confirmarCerrarSesion(BuildContext context) async {
-    final confirmar = await showDialog<bool>(
+class _TabJsonCrudState extends State<TabJsonCrud> {
+  final TextEditingController _valorCtrl = TextEditingController();
+  final TextEditingController _sufijoCtrl = TextEditingController(text: 'lol');
+
+  String _almacenJson = '[]';
+  String? _ultimoValorDevuelto;
+  String? _ultimoJsonDevuelto;
+
+  @override
+  void dispose() {
+    _valorCtrl.dispose();
+    _sufijoCtrl.dispose();
+    super.dispose();
+  }
+
+  List<ElementoJson> _leerListaJson() {
+    final decoded = jsonDecode(_almacenJson);
+    if (decoded is! List) return <ElementoJson>[];
+    return decoded
+        .whereType<Map<String, dynamic>>()
+        .map(ElementoJson.fromJson)
+        .toList();
+  }
+
+  void _guardarListaJson(List<ElementoJson> items) {
+    _almacenJson = jsonEncode(items.map((e) => e.toJson()).toList());
+  }
+
+  String _transformarConPalabraFinal(String texto, String palabra) {
+    final base = texto.trim();
+    final sufijo = palabra.trim().isEmpty ? 'lol' : palabra.trim();
+    return '$base $sufijo';
+  }
+
+  void _agregarRegistro() {
+    final original = _valorCtrl.text.trim();
+    if (original.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Escribe un valor antes de agregarlo al JSON.'),
+          backgroundColor: AppColors.urgente,
+        ),
+      );
+      return;
+    }
+
+    FocusScope.of(context).unfocus();
+    final sufijo =
+        _sufijoCtrl.text.trim().isEmpty ? 'lol' : _sufijoCtrl.text.trim();
+    final modificado = _transformarConPalabraFinal(original, sufijo);
+
+    final nuevo = ElementoJson(
+      id: DateTime.now().millisecondsSinceEpoch.toString(),
+      valorOriginal: original,
+      valorModificado: modificado,
+      palabraAgregada: sufijo,
+      fecha: _formatearFecha(DateTime.now()),
+    );
+
+    final lista = _leerListaJson()..insert(0, nuevo);
+
+    setState(() {
+      _guardarListaJson(lista);
+      _ultimoValorDevuelto = nuevo.valorModificado;
+      _ultimoJsonDevuelto =
+          const JsonEncoder.withIndent('  ').convert(nuevo.toJson());
+      _valorCtrl.clear();
+    });
+  }
+
+  Future<void> _editarRegistro(ElementoJson item) async {
+    final editValorCtrl = TextEditingController(text: item.valorOriginal);
+    final editSufijoCtrl = TextEditingController(text: item.palabraAgregada);
+
+    final confirmado = await showDialog<bool>(
       context: context,
       builder: (dialogContext) {
         return AlertDialog(
-          title: const Text('Cerrar sesión'),
-          content: const Text('¿Seguro que quieres cerrar tu sesión?'),
+          title: const Text('Editar registro JSON'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              TextField(
+                controller: editValorCtrl,
+                decoration: const InputDecoration(
+                  labelText: 'Valor base',
+                ),
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: editSufijoCtrl,
+                decoration: const InputDecoration(
+                  labelText: 'Palabra al final',
+                ),
+              ),
+            ],
+          ),
           actions: [
             TextButton(
               onPressed: () => Navigator.pop(dialogContext, false),
@@ -1618,19 +1908,715 @@ class TabPerfil extends StatelessWidget {
             FilledButton(
               onPressed: () => Navigator.pop(dialogContext, true),
               style: FilledButton.styleFrom(
-                backgroundColor: AppColors.urgente,
+                backgroundColor: AppColors.primary,
               ),
-              child: const Text('Cerrar sesión'),
+              child: const Text('Guardar'),
             ),
           ],
         );
       },
     );
 
-    if (confirmar == true) {
-      await FirebaseAuth.instance.signOut();
+    if (confirmado == true && editValorCtrl.text.trim().isNotEmpty) {
+      final nuevoOriginal = editValorCtrl.text.trim();
+      final nuevoSufijo = editSufijoCtrl.text.trim().isEmpty
+          ? 'lol'
+          : editSufijoCtrl.text.trim();
+      final actualizado = ElementoJson(
+        id: item.id,
+        valorOriginal: nuevoOriginal,
+        valorModificado:
+            _transformarConPalabraFinal(nuevoOriginal, nuevoSufijo),
+        palabraAgregada: nuevoSufijo,
+        fecha: _formatearFecha(DateTime.now()),
+      );
+
+      final lista = _leerListaJson().map((e) {
+        return e.id == item.id ? actualizado : e;
+      }).toList();
+
+      if (mounted) {
+        setState(() {
+          _guardarListaJson(lista);
+          _ultimoValorDevuelto = actualizado.valorModificado;
+          _ultimoJsonDevuelto = const JsonEncoder.withIndent('  ')
+              .convert(actualizado.toJson());
+        });
+      }
+    }
+
+    editValorCtrl.dispose();
+    editSufijoCtrl.dispose();
+  }
+
+  void _eliminarRegistro(String id) {
+    final lista = _leerListaJson()..removeWhere((e) => e.id == id);
+    setState(() {
+      _guardarListaJson(lista);
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final registros = _leerListaJson();
+
+    return Scaffold(
+      appBar: AppBar(
+        titleSpacing: 12,
+        title: const Text('CRUD con JSON'),
+      ),
+      body: ListView(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+        children: [
+          Container(
+            padding: const EdgeInsets.all(14),
+            decoration: BoxDecoration(
+              color: AppColors.surface,
+              borderRadius: BorderRadius.circular(14),
+              border: Border.all(color: AppColors.border),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text(
+                  'Agregar valor al JSON',
+                  style: TextStyle(
+                    fontSize: 15,
+                    fontWeight: FontWeight.w700,
+                    color: AppColors.textPrimary,
+                  ),
+                ),
+                const SizedBox(height: 10),
+                TextField(
+                  controller: _valorCtrl,
+                  textCapitalization: TextCapitalization.sentences,
+                  decoration: const InputDecoration(
+                    labelText: 'Valor a enviar',
+                    hintText: 'Ej. Hola mundo',
+                  ),
+                ),
+                const SizedBox(height: 10),
+                TextField(
+                  controller: _sufijoCtrl,
+                  decoration: const InputDecoration(
+                    labelText: 'Palabra agregada al final',
+                    hintText: 'lol',
+                  ),
+                ),
+                const SizedBox(height: 12),
+                SizedBox(
+                  width: double.infinity,
+                  height: 46,
+                  child: FilledButton.icon(
+                    onPressed: _agregarRegistro,
+                    style: FilledButton.styleFrom(
+                      backgroundColor: AppColors.primary,
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                    ),
+                    icon: const Icon(Icons.data_object_rounded, size: 18),
+                    label: const Text(
+                      'Agregar y devolver JSON',
+                      style: TextStyle(
+                        fontSize: 14,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          if (_ultimoJsonDevuelto != null) ...[
+            const SizedBox(height: 12),
+            Container(
+              padding: const EdgeInsets.all(14),
+              decoration: BoxDecoration(
+                color: AppColors.resueltoBg,
+                borderRadius: BorderRadius.circular(14),
+                border: Border.all(color: AppColors.resuelto),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      const Expanded(
+                        child: Text(
+                          'Valor devuelto modificado:',
+                          style: TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w700,
+                            color: AppColors.resuelto,
+                          ),
+                        ),
+                      ),
+                      IconButton(
+                        icon: const Icon(
+                          Icons.copy_rounded,
+                          size: 18,
+                          color: AppColors.resuelto,
+                        ),
+                        tooltip: 'Copiar JSON',
+                        onPressed: () {
+                          Clipboard.setData(
+                            ClipboardData(text: _ultimoJsonDevuelto!),
+                          );
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            const SnackBar(
+                              content: Text('JSON copiado al portapapeles.'),
+                            ),
+                          );
+                        },
+                      ),
+                    ],
+                  ),
+                  Text(
+                    _ultimoValorDevuelto ?? '',
+                    style: const TextStyle(
+                      fontSize: 18,
+                      fontWeight: FontWeight.w800,
+                      color: AppColors.textPrimary,
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.all(10),
+                    decoration: BoxDecoration(
+                      color: AppColors.surface,
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                    child: SelectableText(
+                      _ultimoJsonDevuelto!,
+                      style: const TextStyle(
+                        fontFamily: 'monospace',
+                        fontSize: 12,
+                        color: AppColors.textPrimary,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+          const SizedBox(height: 16),
+          Text(
+            'Registros almacenados en JSON (${registros.length})',
+            style: const TextStyle(
+              fontSize: 15,
+              fontWeight: FontWeight.w700,
+              color: AppColors.textPrimary,
+            ),
+          ),
+          const SizedBox(height: 8),
+          if (registros.isEmpty)
+            const _EstadoVacio(
+              mensaje:
+                  'Aún no hay objetos en el JSON. Agrega un valor arriba para ver el resultado modificado.',
+            )
+          else
+            ...registros.map(
+              (item) => Padding(
+                padding: const EdgeInsets.only(bottom: 10),
+                child: Container(
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: AppColors.surface,
+                    borderRadius: BorderRadius.circular(14),
+                    border: Border.all(color: AppColors.border),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          Expanded(
+                            child: Text(
+                              item.valorModificado,
+                              style: const TextStyle(
+                                fontSize: 16,
+                                fontWeight: FontWeight.w700,
+                                color: AppColors.primary,
+                              ),
+                            ),
+                          ),
+                          IconButton(
+                            icon: const Icon(
+                              Icons.edit_outlined,
+                              size: 20,
+                              color: AppColors.enRevision,
+                            ),
+                            onPressed: () => _editarRegistro(item),
+                          ),
+                          IconButton(
+                            icon: const Icon(
+                              Icons.delete_outline_rounded,
+                              size: 20,
+                              color: AppColors.urgente,
+                            ),
+                            onPressed: () => _eliminarRegistro(item.id),
+                          ),
+                        ],
+                      ),
+                      Text(
+                        'Original: "${item.valorOriginal}" · Sufijo: "${item.palabraAgregada}"',
+                        style: const TextStyle(
+                          fontSize: 12,
+                          color: AppColors.textSecondary,
+                        ),
+                      ),
+                      const SizedBox(height: 6),
+                      Text(
+                        jsonEncode(item.toJson()),
+                        style: const TextStyle(
+                          fontFamily: 'monospace',
+                          fontSize: 11,
+                          color: AppColors.textSecondary,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+// ---------------------------------------------------------------------------
+// TAB SENSOR DE GRITO (MICRÓFONO)
+// ---------------------------------------------------------------------------
+
+class TabGrito extends StatefulWidget {
+  /// true cuando esta pestaña es la visible. Al salir de ella se apaga el
+  /// micrófono automáticamente.
+  final bool activo;
+
+  const TabGrito({super.key, required this.activo});
+
+  @override
+  State<TabGrito> createState() => _TabGritoState();
+}
+
+class _TabGritoState extends State<TabGrito> {
+  // Rango de volumen que se mapea a 0..1 (en dBFS: 0 es el máximo posible).
+  static const double _dbMin = -50.0;
+  static const double _dbMax = -5.0;
+
+  final AudioRecorder _grabador = AudioRecorder();
+  StreamSubscription<Uint8List>? _suscripcion;
+  Timer? _timerAviso;
+
+  bool _escuchando = false;
+  bool _iniciando = false;
+  String? _error;
+
+  double _nivel = 0.0; // 0..1 suavizado
+  double _db = -100.0;
+  double _umbral = 0.7; // sube el valor = hay que gritar más fuerte
+  int _gritos = 0;
+  bool _gritoActivo = false;
+  DateTime _ultimoGrito = DateTime.fromMillisecondsSinceEpoch(0);
+
+  @override
+  void didUpdateWidget(covariant TabGrito oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.activo && !widget.activo && _escuchando) {
+      _detener();
     }
   }
+
+  @override
+  void dispose() {
+    _timerAviso?.cancel();
+    _suscripcion?.cancel();
+    _grabador.dispose();
+    super.dispose();
+  }
+
+  Future<void> _iniciar() async {
+    if (_escuchando || _iniciando) return;
+
+    setState(() {
+      _iniciando = true;
+      _error = null;
+    });
+
+    try {
+      final permitido = await _grabador.hasPermission();
+      if (!permitido) {
+        if (!mounted) return;
+        setState(() {
+          _iniciando = false;
+          _error =
+              'No hay permiso de micrófono. Actívalo en Ajustes > SRE > Micrófono.';
+        });
+        return;
+      }
+
+      final flujo = await _grabador.startStream(
+        const RecordConfig(
+          encoder: AudioEncoder.pcm16bits,
+          sampleRate: 16000,
+          numChannels: 1,
+        ),
+      );
+
+      _suscripcion = flujo.listen(
+        _procesarAudio,
+        onError: (Object e) {
+          if (!mounted) return;
+          setState(() {
+            _error = 'Error del micrófono: $e';
+          });
+        },
+      );
+
+      if (!mounted) {
+        await _detener();
+        return;
+      }
+
+      setState(() {
+        _escuchando = true;
+        _iniciando = false;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _iniciando = false;
+        _escuchando = false;
+        _error = 'No se pudo activar el micrófono: $e';
+      });
+    }
+  }
+
+  Future<void> _detener() async {
+    await _suscripcion?.cancel();
+    _suscripcion = null;
+    try {
+      await _grabador.stop();
+    } catch (_) {
+      // Ignorado: ya estaba detenido.
+    }
+    if (!mounted) return;
+    setState(() {
+      _escuchando = false;
+      _nivel = 0.0;
+      _db = -100.0;
+      _gritoActivo = false;
+    });
+  }
+
+  void _procesarAudio(Uint8List bytes) {
+    final muestras = bytes.length ~/ 2;
+    if (muestras == 0) return;
+
+    final datos = ByteData.sublistView(bytes);
+    double suma = 0.0;
+    for (var i = 0; i < muestras; i++) {
+      final v = datos.getInt16(i * 2, Endian.little) / 32768.0;
+      suma += v * v;
+    }
+
+    final rms = math.sqrt(suma / muestras);
+    final db = rms <= 0.00001 ? -100.0 : 20 * (math.log(rms) / math.ln10);
+    final nuevo =
+        ((db - _dbMin) / (_dbMax - _dbMin)).clamp(0.0, 1.0).toDouble();
+
+    // Sube rápido y baja suave, para que la bola se vea fluida.
+    final suavizado = nuevo > _nivel ? nuevo : (_nivel * 0.88 + nuevo * 0.12);
+
+    final ahora = DateTime.now();
+    var gritoNuevo = false;
+    if (suavizado >= _umbral &&
+        ahora.difference(_ultimoGrito).inMilliseconds > 800) {
+      _ultimoGrito = ahora;
+      gritoNuevo = true;
+    }
+
+    if (!mounted) return;
+
+    setState(() {
+      _db = db;
+      _nivel = suavizado;
+      if (gritoNuevo) {
+        _gritos++;
+        _gritoActivo = true;
+      }
+    });
+
+    if (gritoNuevo) {
+      HapticFeedback.heavyImpact();
+      _timerAviso?.cancel();
+      _timerAviso = Timer(const Duration(milliseconds: 700), () {
+        if (!mounted) return;
+        setState(() {
+          _gritoActivo = false;
+        });
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final colorBola = Color.lerp(
+          AppColors.enRevision,
+          AppColors.urgente,
+          _nivel,
+        ) ??
+        AppColors.enRevision;
+    final tamanoBola = 44.0 + 40.0 * _nivel + (_gritoActivo ? 14.0 : 0.0);
+
+    return Scaffold(
+      appBar: AppBar(
+        titleSpacing: 12,
+        title: const Text('Sensor de grito'),
+      ),
+      body: ListView(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+        children: [
+          Container(
+            height: 280,
+            decoration: BoxDecoration(
+              color: AppColors.surface,
+              borderRadius: BorderRadius.circular(16),
+              border: Border.all(
+                color: _gritoActivo ? AppColors.urgente : AppColors.border,
+                width: _gritoActivo ? 2 : 1,
+              ),
+            ),
+            child: ClipRRect(
+              borderRadius: BorderRadius.circular(15),
+              child: Stack(
+                children: [
+                  // Línea del umbral de grito.
+                  Align(
+                    alignment: Alignment(0, 1 - 2 * _umbral),
+                    child: const SizedBox(
+                      width: double.infinity,
+                      height: 2,
+                      child: ColoredBox(color: AppColors.urgenteBg),
+                    ),
+                  ),
+                  const Positioned(
+                    left: 10,
+                    top: 8,
+                    child: Text(
+                      'Grita para mover la bola',
+                      style: TextStyle(
+                        fontSize: 12,
+                        color: AppColors.textSecondary,
+                      ),
+                    ),
+                  ),
+                  Positioned(
+                    right: 10,
+                    top: 8,
+                    child: AnimatedOpacity(
+                      duration: const Duration(milliseconds: 150),
+                      opacity: _gritoActivo ? 1 : 0,
+                      child: const Text(
+                        '¡GRITO DETECTADO!',
+                        style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w800,
+                          color: AppColors.urgente,
+                        ),
+                      ),
+                    ),
+                  ),
+                  // Bola que sube con el volumen.
+                  Padding(
+                    padding: const EdgeInsets.all(14),
+                    child: AnimatedAlign(
+                      duration: const Duration(milliseconds: 90),
+                      curve: Curves.easeOut,
+                      alignment: Alignment(0, 1 - 2 * _nivel),
+                      child: AnimatedContainer(
+                        duration: const Duration(milliseconds: 90),
+                        width: tamanoBola,
+                        height: tamanoBola,
+                        decoration: BoxDecoration(
+                          color: colorBola,
+                          shape: BoxShape.circle,
+                          boxShadow: [
+                            BoxShadow(
+                              color: colorBola.withAlpha(
+                                _gritoActivo ? 150 : 70,
+                              ),
+                              blurRadius: _gritoActivo ? 28 : 12,
+                              spreadRadius: _gritoActivo ? 6 : 1,
+                            ),
+                          ],
+                        ),
+                        child: Icon(
+                          _escuchando ? Icons.mic_rounded : Icons.mic_off_rounded,
+                          color: Colors.white,
+                          size: tamanoBola * 0.45,
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(height: 12),
+          Row(
+            children: [
+              Expanded(
+                child: _TarjetaResumen(
+                  titulo: 'Volumen',
+                  valor: _escuchando ? '${_db.round()} dB' : '--',
+                  color: AppColors.enRevision,
+                  fondo: AppColors.enRevisionBg,
+                  icono: Icons.graphic_eq_rounded,
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: _TarjetaResumen(
+                  titulo: 'Gritos',
+                  valor: '$_gritos',
+                  color: AppColors.urgente,
+                  fondo: AppColors.urgenteBg,
+                  icono: Icons.campaign_rounded,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          Container(
+            padding: const EdgeInsets.all(14),
+            decoration: BoxDecoration(
+              color: AppColors.surface,
+              borderRadius: BorderRadius.circular(14),
+              border: Border.all(color: AppColors.border),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text(
+                  'Umbral de grito',
+                  style: TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w700,
+                    color: AppColors.textPrimary,
+                  ),
+                ),
+                Slider(
+                  value: _umbral,
+                  min: 0.3,
+                  max: 0.95,
+                  onChanged: (valor) {
+                    setState(() {
+                      _umbral = valor;
+                    });
+                  },
+                ),
+                const Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Text(
+                      'Más sensible',
+                      style: TextStyle(
+                        fontSize: 11,
+                        color: AppColors.textSecondary,
+                      ),
+                    ),
+                    Text(
+                      'Hay que gritar más',
+                      style: TextStyle(
+                        fontSize: 11,
+                        color: AppColors.textSecondary,
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+          if (_error != null) ...[
+            const SizedBox(height: 12),
+            Container(
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                color: AppColors.urgenteBg,
+                borderRadius: BorderRadius.circular(12),
+              ),
+              child: Text(
+                _error!,
+                style: const TextStyle(
+                  fontSize: 13,
+                  color: AppColors.urgente,
+                ),
+              ),
+            ),
+          ],
+          const SizedBox(height: 14),
+          SizedBox(
+            height: 48,
+            child: FilledButton.icon(
+              onPressed: _iniciando
+                  ? null
+                  : (_escuchando ? _detener : _iniciar),
+              style: FilledButton.styleFrom(
+                backgroundColor:
+                    _escuchando ? AppColors.urgente : AppColors.primary,
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(12),
+                ),
+              ),
+              icon: Icon(
+                _escuchando ? Icons.stop_rounded : Icons.mic_rounded,
+                size: 20,
+              ),
+              label: Text(
+                _iniciando
+                    ? 'Activando...'
+                    : (_escuchando ? 'Detener micrófono' : 'Activar micrófono'),
+                style: const TextStyle(
+                  fontSize: 15,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+            ),
+          ),
+          if (_gritos > 0)
+            TextButton(
+              onPressed: () {
+                setState(() {
+                  _gritos = 0;
+                });
+              },
+              child: const Text('Reiniciar contador'),
+            ),
+          const SizedBox(height: 4),
+          const Text(
+            'El micrófono solo se usa mientras está activado y se apaga solo '
+            'al cambiar de pestaña. El audio no se guarda ni se envía.',
+            textAlign: TextAlign.center,
+            style: TextStyle(fontSize: 11, color: AppColors.textSecondary),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+// ---------------------------------------------------------------------------
+// TAB PERFIL
+// ---------------------------------------------------------------------------
+
+class TabPerfil extends StatelessWidget {
+  final PerfilUsuario perfil;
+
+  const TabPerfil({super.key, required this.perfil});
 
   @override
   Widget build(BuildContext context) {
@@ -1672,7 +2658,8 @@ class TabPerfil extends StatelessWidget {
                         width: 72,
                         height: 72,
                         fit: BoxFit.cover,
-                        errorBuilder: (context, error, stackTrace) => Container(
+                        errorBuilder: (context, error, stackTrace) =>
+                            Container(
                           width: 72,
                           height: 72,
                           color: AppColors.primaryLight,
@@ -1685,20 +2672,20 @@ class TabPerfil extends StatelessWidget {
                       ),
                     ),
                     const SizedBox(height: 10),
-                    const Text(
-                      'Sistema de Reportes Escolares',
+                    Text(
+                      perfil.nombre,
                       textAlign: TextAlign.center,
-                      style: TextStyle(
+                      style: const TextStyle(
                         fontSize: 17,
                         fontWeight: FontWeight.w700,
                         color: AppColors.textPrimary,
                       ),
                     ),
                     const SizedBox(height: 4),
-                    const Text(
-                      'Coordinación Académica y Mantenimiento',
+                    Text(
+                      perfil.correo,
                       textAlign: TextAlign.center,
-                      style: TextStyle(
+                      style: const TextStyle(
                         fontSize: 13,
                         color: AppColors.textSecondary,
                       ),
@@ -1739,28 +2726,16 @@ class TabPerfil extends StatelessWidget {
                 ),
                 child: Column(
                   children: [
-                    _FilaInfo(
-                      icono: Icons.person_outline_rounded,
-                      titulo: 'Usuario',
-                      valor: perfil.nombre,
-                    ),
-                    const Divider(height: 20, color: AppColors.border),
-                    _FilaInfo(
-                      icono: Icons.mail_outline_rounded,
-                      titulo: 'Correo',
-                      valor: perfil.correo,
+                    const _FilaInfo(
+                      icono: Icons.apartment_rounded,
+                      titulo: 'Plantel',
+                      valor: 'Institución Educativa SRE',
                     ),
                     const Divider(height: 20, color: AppColors.border),
                     _FilaInfo(
                       icono: Icons.badge_outlined,
                       titulo: 'Rol operativo',
                       valor: perfil.rol,
-                    ),
-                    const Divider(height: 20, color: AppColors.border),
-                    const _FilaInfo(
-                      icono: Icons.apartment_rounded,
-                      titulo: 'Plantel',
-                      valor: 'Institución Educativa SRE',
                     ),
                     const Divider(height: 20, color: AppColors.border),
                     const _FilaInfo(
@@ -1771,11 +2746,11 @@ class TabPerfil extends StatelessWidget {
                   ],
                 ),
               ),
-              const SizedBox(height: 16),
+              const SizedBox(height: 14),
               SizedBox(
-                height: 48,
+                height: 46,
                 child: OutlinedButton.icon(
-                  onPressed: () => _confirmarCerrarSesion(context),
+                  onPressed: () => FirebaseAuth.instance.signOut(),
                   style: OutlinedButton.styleFrom(
                     foregroundColor: AppColors.urgente,
                     side: const BorderSide(color: AppColors.urgente),
@@ -1786,7 +2761,7 @@ class TabPerfil extends StatelessWidget {
                   icon: const Icon(Icons.logout_rounded, size: 18),
                   label: const Text(
                     'Cerrar sesión',
-                    style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700),
+                    style: TextStyle(fontWeight: FontWeight.w700),
                   ),
                 ),
               ),
@@ -2064,8 +3039,6 @@ class _FilaInfo extends StatelessWidget {
               ),
               Text(
                 valor,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
                 style: const TextStyle(
                   fontSize: 14,
                   fontWeight: FontWeight.w600,
@@ -2207,9 +3180,9 @@ String _formatearFecha(DateTime fecha) {
 
 void _mostrarDetalleReporte(
   BuildContext context,
-  ReporteEscolar reporte, {
-  required bool puedeGestionar,
-}) {
+  ReporteEscolar reporte,
+  PerfilUsuario perfil,
+) {
   showModalBottomSheet<void>(
     context: context,
     isScrollControlled: true,
@@ -2282,7 +3255,7 @@ void _mostrarDetalleReporte(
                   color: AppColors.textSecondary,
                 ),
               ),
-              if (puedeGestionar) ...[
+              if (perfil.puedeGestionar) ...[
                 const SizedBox(height: 16),
                 const Text(
                   'Actualizar estado:',
