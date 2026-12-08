@@ -66,7 +66,9 @@
 		<string>UIInterfaceOrientationLandscapeLeft</string>
 		<string>UIInterfaceOrientationLandscapeRight</string>
 	</array>
-	<key>NSMicrophoneUsageDescription</key>
-	<string>La app usa el micrófono para detectar gritos y mover el indicador.</string>
+	<key>NSPhotoLibraryUsageDescription</key>
+	<string>Para adjuntar fots a tus reportes.</string>
+	<key>NSCameraUsageDescription</key>
+	<string>Para fotografiar el problema que quieres reportar.</string>
 </dict>
 </plist>
