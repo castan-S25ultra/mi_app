@@ -13,6 +13,8 @@ import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
 
+part 'admin.dart';
+
 // ---------------------------------------------------------------------------
 // TOKENS DE DISEÑO (sacados de Figma)
 // ---------------------------------------------------------------------------
@@ -142,6 +144,12 @@ class _Rep {
   final DateTime? fechaResuelto;
   final Uint8List? foto;
   final List<Map<String, dynamic>> comentarios;
+  final List<Map<String, dynamic>> notasInternas;
+  final String autor;
+  final String uidAutor;
+  final String responsable;
+  final String responsableUid;
+  final DateTime? fechaEstimada;
 
   const _Rep({
     required this.id,
@@ -157,7 +165,16 @@ class _Rep {
     this.fechaResuelto,
     this.foto,
     this.comentarios = const [],
+    this.notasInternas = const [],
+    this.autor = '',
+    this.uidAutor = '',
+    this.responsable = '',
+    this.responsableUid = '',
+    this.fechaEstimada,
   });
+
+  bool get activo => estado != 'Resuelto';
+  bool get sinAsignar => responsableUid.isEmpty && responsable.isEmpty;
 
   factory _Rep.from(DocumentSnapshot<Map<String, dynamic>> doc) {
     final d = doc.data() ?? {};
@@ -193,6 +210,15 @@ class _Rep {
           .whereType<Map>()
           .map((e) => Map<String, dynamic>.from(e))
           .toList(),
+      notasInternas: ((d['notasInternas'] as List?) ?? const [])
+          .whereType<Map>()
+          .map((e) => Map<String, dynamic>.from(e))
+          .toList(),
+      autor: (d['reportadoPor'] ?? '').toString(),
+      uidAutor: (d['uidAutor'] ?? '').toString(),
+      responsable: (d['responsable'] ?? '').toString(),
+      responsableUid: (d['responsableUid'] ?? '').toString(),
+      fechaEstimada: ts(d['fechaEstimada']),
     );
   }
 }
@@ -426,9 +452,10 @@ class _AlumnoShellState extends State<AlumnoShell> {
 class _BarraInferior extends StatelessWidget {
   final int index;
   final ValueChanged<int> onTap;
-  const _BarraInferior({required this.index, required this.onTap});
+  final List<(IconData, String)>? items;
+  const _BarraInferior({required this.index, required this.onTap, this.items});
 
-  static const _items = [
+  static const _itemsAlumno = [
     (Icons.home_outlined, 'Inicio'),
     (Icons.format_list_bulleted, 'Mis reportes'),
     (Icons.bar_chart_rounded, 'Estadísticas'),
@@ -437,6 +464,7 @@ class _BarraInferior extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final _items = items ?? _itemsAlumno;
     return Container(
       decoration: const BoxDecoration(
         color: _C.tarjeta,
@@ -1298,7 +1326,8 @@ class _LineaTiempo extends StatelessWidget {
 
 class _TabEstadisticas extends StatefulWidget {
   final List<_Rep> reps;
-  const _TabEstadisticas({required this.reps});
+  final String subtitulo;
+  const _TabEstadisticas({required this.reps, this.subtitulo = 'Así avanzan tus reportes.'});
   @override
   State<_TabEstadisticas> createState() => _TabEstadisticasState();
 }
@@ -1374,7 +1403,7 @@ class _TabEstadisticasState extends State<_TabEstadisticas> {
     }
 
     return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-      const _EncabezadoTab('Estadísticas', 'Así avanzan tus reportes.'),
+      _EncabezadoTab('Estadísticas', widget.subtitulo),
       Expanded(
         child: ListView(
           padding: const EdgeInsets.fromLTRB(16, 4, 16, 24),
@@ -1835,10 +1864,25 @@ class _PantallaNuevoReporteState extends State<_PantallaNuevoReporte> {
   final _titulo = TextEditingController();
   final _desc = TextEditingController();
   final _ubic = TextEditingController();
+  List<String> _cats = List.of(_categorias);
   String _cat = _categorias.first;
   String _prio = 'Media';
   Uint8List? _foto;
   bool _enviando = false;
+
+  @override
+  void initState() {
+    super.initState();
+    FirebaseFirestore.instance.collection('config').doc('categorias').get().then((d) {
+      final l = ((d.data()?['lista'] as List?) ?? const []).map((e) => e.toString()).toList();
+      if (l.isNotEmpty && mounted) {
+        setState(() {
+          _cats = l;
+          if (!_cats.contains(_cat)) _cat = _cats.first;
+        });
+      }
+    }).catchError((_) {});
+  }
 
   @override
   void dispose() {
@@ -2039,7 +2083,7 @@ class _PantallaNuevoReporteState extends State<_PantallaNuevoReporte> {
                 Text('Categoría', style: _t(13, _w6, _C.texto)),
                 const SizedBox(height: 7),
                 Wrap(spacing: 6, runSpacing: 6, children: [
-                  for (final c in _categorias)
+                  for (final c in _cats)
                     GestureDetector(
                       onTap: () => setState(() => _cat = c),
                       child: Container(

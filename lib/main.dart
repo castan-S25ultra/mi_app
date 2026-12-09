@@ -231,6 +231,14 @@ class _ContenedorSesionState extends State<_ContenedorSesion> {
             correo: perfil.correo,
           );
         }
+        if (perfil.rol == 'Administrador' || perfil.rol == 'Personal') {
+          return AdminShell(
+            uid: perfil.uid,
+            nombre: perfil.nombre,
+            correo: perfil.correo,
+            esPersonal: perfil.rol == 'Personal',
+          );
+        }
         return PantallaPrincipal(perfil: perfil);
       },
     );
