@@ -34,7 +34,7 @@ La plataforma es **solo iOS**. El `.ipa` no está firmado, por lo que se instala
 **Descarga directa del último release:**
 
 ```
-https://github.com/castan-S25ultra/mi_app/releases/latest/download/SistemaReportes.ipa
+https://github.com/castan-S25ultra/mi_app/releases/latest/download/sistemasdereportesescolares.ipa
 ```
 
 **Prerrequisitos**
@@ -46,7 +46,7 @@ https://github.com/castan-S25ultra/mi_app/releases/latest/download/SistemaReport
 
 **Pasos**
 
-1. Descarga `SistemaReportes.ipa` del enlace anterior.
+1. Descarga `sistemasdereportesescolares.ipa` del enlace anterior.
 2. Conecta el iPhone y abre iloader (o Sideloadly).
 3. Inicia sesión con tu Apple ID e instala el `.ipa`.
 4. En el iPhone: **Ajustes → General → VPN y administración de dispositivos**, confía en tu Apple ID.
@@ -101,7 +101,7 @@ flutter run
 
 ## Compilar
 
-**Automático (recomendado):** cada push a `main` ejecuta el workflow de GitHub Actions, compila la app en macOS, genera `SistemaReportes.ipa` y lo publica en el Release más reciente.
+**Automático (recomendado):** cada push a `main` ejecuta el workflow de GitHub Actions, compila la app en macOS, genera `sistemasdereportesescolares.ipa` y lo publica en el Release más reciente.
 
 **Manual:**
 
@@ -109,7 +109,7 @@ flutter run
 flutter build ios --release --no-codesign
 mkdir Payload
 cp -r build/ios/iphoneos/Runner.app Payload/
-zip -r SistemaReportes.ipa Payload
+zip -r sistemasdereportesescolares.ipa Payload
 ```
 
 ## Autor
